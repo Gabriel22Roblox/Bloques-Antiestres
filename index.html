@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sistema de bloques arrastrables (grid snap)</title>
+<style>
+  :root{
+    --cell: 64px; /* tamaño de celda */
+    --cols: 10;   /* columnas visibles en el demo */
+    --rows: 6;
+  }
+
+  body{
+    font-family: Inter, system-ui, sans-serif;
+    display:flex;
+    gap:16px;
+    padding:20px;
+    background:#f3f4f6;
+    color:#111827;
+  }
+
+  .controls{
+    width:220px;
+  }
+
+  label{display:block;margin:8px 0 4px;font-weight:600;font-size:14px;}
+  input[type="number"]{width:100%;padding:6px;border-radius:6px;border:1px solid #cbd5e1}
+  button{margin-top:8px;padding:8px;border-radius:8px;border:none;background:#0ea5a4;color:white;cursor:pointer}
+  button:active{transform:translateY(1px)}
+
+  .stage{
+    width: calc(var(--cell) * var(--cols));
+    height: calc(var(--cell) * var(--rows));
+    background: linear-gradient(180deg,#ffffff,#fbfbfd);
+    border: 2px solid #e6e9ef;
+    border-radius:10px;
+    position:relative;
+    box-shadow: 0 6px 20px rgba(15,23,42,0.06);
+    overflow:hidden;
+    touch-action: none; /* para touch/pointer events */
+  }
+
+  /* Línea de la rejilla (solo visual) */
+  .gridline{
+    position:absolute;inset:0;
+    background-image:
+      linear-gradient(to right, rgba(0,0,0,0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0,0,0,0.04) 1px, transparent 1px);
+    background-size: var(--cell) var(--cell);
+    pointer-events:none;
+  }
+
+  .block {
+    width: calc(var(--cell) - 12px);
+    height: calc(var(--cell) - 12px);
+    position: absolute;
+    border-radius:10px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-weight:700;
+    color:white;
+    user-select:none;
+    touch-action:none;
+    box-shadow: 0 6px 18px rgba(2,6,23,0.12);
+    transition: box-shadow 0.12s, transform 0.08s;
+    cursor:grab;
+  }
+  .block:active{ cursor:grabbing; transform:scale(0.98) }
+  .block.dragging{ box-shadow: 0 18px 32px rgba(2,6,23,0.22); z-index:9999; }
+
+  /* colores para diferenciar */
+  .block[data-color="1"]{ background:#ef4444 } /* rojo */
+  .block[data-color="2"]{ background:#f97316 } /* naranja */
+  .block[data-color="3"]{ background:#f59e0b } /* amarillo */
+  .block[data-color="4"]{ background:#10b981 } /* verde */
+  .block[data-color="5"]{ background:#3b82f6 } /* azul */
+
+  /* resaltado de bloque adyacente (conectado) */
+  .block.connected{
+    outline: 3px solid rgba(255,255,255,0.18);
+    transform: scale(1.03);
+  }
+
+  /* indicador del número de celda */
+  .cellLabel{
+    position:absolute;right:6px;bottom:4px;font-size:10px;color:rgba(0,0,0,0.35);
+  }
+
+  .infoSmall{font-size:13px;color:#374151;margin-top:10px}
+</style>
+</head>
+<body>
+
+<div class="controls">
+  <h3>Sistema de bloques</h3>
+  <label for="count">Número de bloques:</label>
+  <input id="count" type="number" min="1" max="30" value="8" />
+  <button id="generate">Generar bloques</button>
+
+  <label style="margin-top:12px">Tamaño de celda (px):</label>
+  <input id="cellSize" type="number" min="30" max="120" value="64" />
+
+  <div class="infoSmall">
+    Arrastra los bloques. Al soltar, hacen "snap" a la rejilla y si la celda está ocupada buscan la más cercana libre.
+  </div>
+</div>
+
+<div class="stage" id="stage" style="--cols:10;--rows:6;">
+  <div class="gridline"></div>
+</div>
+
+<script>
+/* Sistema de bloques arrastrables con snap a rejilla y búsqueda de celda libre.
+   Funciona con Pointer Events (soporta mouse y touch).
+*/
+
+(() => {
+  const stage = document.getElementById('stage');
+  const genBtn = document.getElementById('generate');
+  const countInput = document.getElementById('count');
+  const cellInput = document.getElementById('cellSize');
+
+  let CELL = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--cell')) || 64;
+  let COLS = parseInt(getComputedStyle(stage).getPropertyValue('--cols')) || 10;
+  let ROWS = parseInt(getComputedStyle(stage).getPropertyValue('--rows')) || 6;
+
+  // Matriz de ocupación: null o elemento
+  let grid = Array.from({length: ROWS}, ()=> Array(COLS).fill(null));
+
+  // Estado de arrastre
+  let dragging = null;
+  let dragOffset = {x:0,y:0};
+  let original = {r:-1,c:-1}; // celda original
+  let stageRect = null;
+
+  function updateStageDims(){
+    CELL = parseInt(cellInput.value) || 64;
+    document.documentElement.style.setProperty('--cell', CELL + 'px');
+    // recompute stage rect for bounds
+    stageRect = stage.getBoundingClientRect();
+  }
+
+  // get cell indices clamped inside stage
+  function pixelToCell(pxX, pxY){
+    const x = pxX - stageRect.left;
+    const y = pxY - stageRect.top;
+    let c = Math.floor(x / CELL);
+    let r = Math.floor(y / CELL);
+    c = Math.max(0, Math.min(COLS-1, c));
+    r = Math.max(0, Math.min(ROWS-1, r));
+    return {r,c};
+  }
+  function cellToPixel(r,c){
+    return { x: c * CELL + 6, y: r * CELL + 6 }; // 6px padding to center inside cell
+  }
+
+  // genera N bloques en celdas libres aleatorias
+  function generateBlocks(n){
+    clearAll();
+    updateStageDims();
+    // llenar con n bloques
+    let available = [];
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) available.push({r,c});
+    shuffleArray(available);
+    for(let i=0;i<n && available.length;i++){
+      const pos = available.pop();
+      const b = createBlock(i+1);
+      placeBlockAt(b, pos.r, pos.c);
+      stage.appendChild(b);
+    }
+  }
+
+  // crear DOM de bloque
+  function createBlock(number){
+    const el = document.createElement('div');
+    el.className = 'block';
+    el.setAttribute('draggable', 'false');
+    el.dataset.num = number;
+    const color = (number % 5) + 1;
+    el.dataset.color = color;
+    el.style.zIndex = 10 + number;
+    el.innerHTML = `<div style="font-size:18px">#${number}</div><div class="cellLabel"></div>`;
+    // evento pointer
+    el.addEventListener('pointerdown', onPointerDown);
+    return el;
+  }
+
+  function placeBlockAt(el, r, c){
+    // set grid occupancy
+    if(el._r != null && el._c != null){
+      grid[el._r][el._c] = null;
+    }
+    grid[r][c] = el;
+    el._r = r; el._c = c;
+    const p = cellToPixel(r,c);
+    el.style.left = p.x + 'px';
+    el.style.top = p.y + 'px';
+    const lbl = el.querySelector('.cellLabel');
+    if(lbl) lbl.textContent = `${r},${c}`;
+  }
+
+  function clearAll(){
+    // remove all blocks
+    Array.from(stage.querySelectorAll('.block')).forEach(b => b.remove());
+    grid = Array.from({length: ROWS}, ()=> Array(COLS).fill(null));
+  }
+
+  // util: shuffle
+  function shuffleArray(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]] } }
+
+  // pointer handlers
+  function onPointerDown(e){
+    e.preventDefault();
+    // bring to front
+    const el = e.currentTarget;
+    stageRect = stage.getBoundingClientRect();
+    dragging = el;
+    el.classList.add('dragging');
+    el.setPointerCapture(e.pointerId);
+
+    const rect = el.getBoundingClientRect();
+    dragOffset.x = e.clientX - rect.left;
+    dragOffset.y = e.clientY - rect.top;
+
+    // store original cell to allow revert if no free cell
+    original.r = el._r; original.c = el._c;
+
+    // temporarily free the original cell while dragging
+    if(original.r != null && original.c != null){
+      grid[original.r][original.c] = null;
+    }
+
+    // events
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  }
+
+  function onPointerMove(e){
+    if(!dragging) return;
+    e.preventDefault();
+    // compute pointer pos limited to stage
+    let px = e.clientX;
+    let py = e.clientY;
+    // clamp inside stage rect (so can't drag outside)
+    px = Math.max(stageRect.left + 4, Math.min(stageRect.right - 4, px));
+    py = Math.max(stageRect.top + 4, Math.min(stageRect.bottom - 4, py));
+    // We show block following pointer minus offset
+    const left = px - stageRect.left - dragOffset.x;
+    const top  = py - stageRect.top  - dragOffset.y;
+    dragging.style.left = left + 'px';
+    dragging.style.top  = top + 'px';
+
+    // visual: highlight potential cell
+    const cell = pixelToCell(e.clientX, e.clientY);
+    // if the nearby cell is occupied by some other element, highlight somehow
+    highlightPotential(cell.r, cell.c);
+  }
+
+  function highlightPotential(r,c){
+    // remove connected class from all
+    Array.from(stage.querySelectorAll('.block')).forEach(b => b.classList.remove('connected'));
+    if(r==null || c==null) return;
+    // if neighbor blocks exist adjacent to this cell, highlight them
+    const neighbors = [
+      [r-1,c],[r+1,c],[r,c-1],[r,c+1]
+    ];
+    for(const [nr,nc] of neighbors){
+      if(nr>=0 && nr<ROWS && nc>=0 && nc<COLS){
+        const n = grid[nr][nc];
+        if(n) n.classList.add('connected');
+      }
+    }
+  }
+
+  function onPointerUp(e){
+    if(!dragging) return;
+    e.preventDefault();
+    dragging.classList.remove('dragging');
+    dragging.releasePointerCapture && dragging.releasePointerCapture(e.pointerId);
+
+    // compute destination cell
+    const cell = pixelToCell(e.clientX, e.clientY);
+    // if target occupied, buscar celda libre más cercana
+    let dest = findNearestFree(cell.r, cell.c);
+    if(!dest){
+      // si no hay celda libre, volver a original si posible
+      if(original.r != null && grid[original.r][original.c] == null){
+        dest = {r: original.r, c: original.c};
+      } else {
+        // lugar cualquiera (0,0)
+        dest = {r:0, c:0};
+      }
+    }
+
+    // colocar
+    placeBlockAt(dragging, dest.r, dest.c);
+
+    // limpiar highlights
+    Array.from(stage.querySelectorAll('.block')).forEach(b => b.classList.remove('connected'));
+    // reset dragging vars
+    dragging = null;
+    original.r = original.c = -1;
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+  }
+
+  // Busca la celda libre más cercana (BFS)
+  function findNearestFree(r,c){
+    r = Math.max(0, Math.min(ROWS-1, r));
+    c = Math.max(0, Math.min(COLS-1, c));
+    if(grid[r][c] == null) return {r,c};
+    const visited = Array.from({length:ROWS}, ()=> Array(COLS).fill(false));
+    const q = [{r,c,dist:0}];
+    visited[r][c] = true;
+    const dirs = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+    while(q.length){
+      const cur = q.shift();
+      for(const d of dirs){
+        const nr = cur.r + d[0], nc = cur.c + d[1];
+        if(nr<0||nr>=ROWS||nc<0||nc>=COLS) continue;
+        if(visited[nr][nc]) continue;
+        if(grid[nr][nc] == null) return {r:nr,c:nc};
+        visited[nr][nc] = true;
+        q.push({r:nr,c:nc,dist:cur.dist+1});
+      }
+    }
+    return null;
+  }
+
+  // listeners UI
+  genBtn.addEventListener('click', ()=> {
+    // recompute stage dims in case cell size changed
+    updateStageDims();
+    // see how many columns fit in stage width? We'll keep COLS/ROWS from CSS but could adapt
+    const n = Math.max(1, Math.min(30, parseInt(countInput.value) || 1));
+    generateBlocks(n);
+  });
+
+  cellInput.addEventListener('change', ()=> {
+    updateStageDims();
+    // re-place existing blocks to nearest cells if any
+    Array.from(stage.querySelectorAll('.block')).forEach(b => {
+      // compute current center pixel and snap to cell
+      const rect = b.getBoundingClientRect();
+      const cx = rect.left + rect.width/2;
+      const cy = rect.top + rect.height/2;
+      const cell = pixelToCell(cx, cy);
+      // if occupied, find nearest free
+      const dest = findNearestFree(cell.r, cell.c) || {r:0,c:0};
+      placeBlockAt(b, dest.r, dest.c);
+    });
+  });
+
+  // Generar por defecto
+  window.addEventListener('load', ()=> {
+    // ajustar COLS/ROWS si se quiere (o tomar de CSS)
+    stageRect = stage.getBoundingClientRect();
+    updateStageDims();
+    generateBlocks(parseInt(countInput.value) || 8);
+  });
+
+})();
+</script>
+
+</body>
+</html>
